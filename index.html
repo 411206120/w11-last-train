@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0f380f">
+<title>末班車 LAST TRAIN</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#0f380f;overflow:hidden;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    display:flex;align-items:center;justify-content:center;touch-action:none}
+  #wrap{position:relative;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;
+    width:min(100vw,calc(100dvh*160/144));
+    height:min(100dvh,calc(100vw*144/160));
+    background:#9bbc0f;border-radius:2px;
+    box-shadow:0 0 0 2px #306230,0 12px 40px rgba(0,0,0,.5)}
+  #note{position:fixed;left:0;right:0;bottom:6px;text-align:center;color:#8bac0f;
+    font-size:11px;letter-spacing:.12em;opacity:.75;pointer-events:none}
+  @media (max-height:420px){#note{display:none}}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="160" height="144"></canvas></div>
+<div id="note">TAP / SPACE 跳躍　·　160×144</div>
+<script>
+(() => {
+  const W = 160, H = 144, GROUND = 120;
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const C = { d:'#0f380f', m:'#306230', l:'#8bac0f', p:'#9bbc0f' };
+
+  // ---------- 狀態 ----------
+  let state = 'title';
+  let timer, hearts, coins, worldX, speed, shake, inv, flash, runFrame;
+  let obstacles, pickups, parts, spawnGap, coinGap, best;
+  let player;
+  let jumpHeld = false;
+  let last = 0, acc = 0;
+  let fade = 0;
+
+  try { best = parseInt(localStorage.getItem('lasttrain_best') || '0', 10) || 0; }
+  catch (e) { best = 0; }
+
+  function reset() {
+    state = 'playing';
+    timer = 60; hearts = 3; coins = 0; worldX = 0;
+    speed = 1.15; shake = 0; inv = 0; flash = 0; runFrame = 0;
+    obstacles = []; pickups = []; parts = [];
+    spawnGap = 150; coinGap = 70;
+    player = { x: 34, y: GROUND, vy: 0, onGround: true };
+  }
+
+  // ---------- 音效 ----------
+  let ac = null;
+  function audio() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ac = null; }
+  }
+  function beep(freq, dur, vol, type) {
+    if (!ac) return;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || 'square'; o.frequency.value = freq;
+    g.gain.value = vol == null ? 0.035 : vol;
+    o.connect(g); g.connect(ac.destination);
+    const t = ac.currentTime;
+    g.gain.setValueAtTime(g.gain.value, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.start(t); o.stop(t + dur);
+  }
+
+  // ---------- 輸入 ----------
+  function jump() {
+    audio();
+    if (state === 'title') { reset(); beep(440, .08); return; }
+    if (state === 'win' || state === 'lose') { reset(); beep(440, .08); return; }
+    if (player.onGround) {
+      player.vy = -5.15;
+      player.onGround = false;
+      beep(520, .07, .03);
+    }
+  }
+  window.addEventListener('pointerdown', e => { e.preventDefault(); jump(); }, { passive: false });
+  window.addEventListener('keydown', e => {
+    if (e.repeat) return;
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Enter') {
+      e.preventDefault(); jumpHeld = true; jump();
+    }
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') jumpHeld = false;
+  });
+  window.addEventListener('pointerup', () => { jumpHeld = false; });
+
+  // ---------- 產生 ----------
+  const TYPES = [
+    { k:'cone',    w:10, h:12 },
+    { k:'puddle',  w:18, h:5  },
+    { k:'scooter', w:16, h:15 }
+  ];
+  function spawnObstacle() {
+    const t = TYPES[(Math.random() * TYPES.length) | 0];
+    obstacles.push({ x: W + 12, w: t.w, h: t.h, k: t.k, hit: false });
+  }
+  function spawnCoin() {
+    pickups.push({ x: W + 8, y: 74 + Math.random() * 24, got: false, ph: Math.random() * 6.28 });
+  }
+
+  // ---------- 更新 ----------
+  function update(dt) {
+    if (state !== 'playing') return;
+
+    timer -= dt;
+    if (timer <= 0) { timer = 0; win(); return; }
+
+    worldX += speed * 60 * dt;
+    speed = Math.min(2.45, 1.15 + worldX * 0.00042);
+    runFrame += dt * (6 + speed * 2);
+
+    // 跳躍物理（放開就比較矮）
+    const g = (player.vy < 0 && jumpHeld) ? 0.30 : 0.46;
+    player.vy += g;
+    player.y += player.vy;
+    if (player.y >= GROUND) { player.y = GROUND; player.vy = 0; player.onGround = true; }
+
+    // 生成
+    spawnGap -= speed * 60 * dt;
+    if (spawnGap <= 0) {
+      spawnObstacle();
+      spawnGap = 96 + Math.random() * 64 + speed * 14 + (speed < 1.5 ? 35 : 0);
+    }
+    coinGap -= speed * 60 * dt;
+    if (coinGap <= 0) {
+      spawnCoin();
+      coinGap = 80 + Math.random() * 70;
+    }
+
+    // 移動
+    for (const o of obstacles) o.x -= speed * 60 * dt;
+    obstacles = obstacles.filter(o => o.x + o.w > -10);
+    for (const p of pickups) { p.x -= speed * 60 * dt; p.ph += dt * 6; }
+    pickups = pickups.filter(p => p.x > -10 && !p.got);
+
+    // 碰撞（判定比圖小一點，讓人覺得好過）
+    const px = player.x + 2, py = player.y - 19, pw = 8, ph = 19;
+    for (const o of obstacles) {
+      if (o.hit || inv > 0) continue;
+      const ox = o.x + 1, oy = GROUND - o.h + 1, ow = o.w - 2, oh = o.h - 1;
+      if (px < ox + ow && px + pw > ox && py < oy + oh && py + ph > oy) {
+        o.hit = true;
+        hit();
+      }
+    }
+    for (const p of pickups) {
+      if (p.got) continue;
+      if (Math.abs(p.x - (player.x + 6)) < 10 && Math.abs(p.y - (player.y - 10)) < 14) {
+        p.got = true;
+        coins++;
+        timer = Math.min(60, timer + 2);
+        beep(880, .09, .03); beep(1180, .09, .025);
+        for (let i = 0; i < 6; i++) {
+          parts.push({ x: p.x, y: p.y, vx: (Math.random() - .5) * 2, vy: -Math.random() * 2,
+            life: .5, c: C.m });
+        }
+      }
+    }
+
+    // 粒子
+    for (const q of parts) { q.x += q.vx; q.y += q.vy; q.vy += .12; q.life -= dt; }
+    parts = parts.filter(q => q.life > 0);
+
+    if (inv > 0) inv -= dt;
+    if (shake > 0) shake -= dt * 40;
+    if (flash > 0) flash -= dt * 3;
+    if (fade > 0) fade -= dt * 2;
+  }
+
+  function hit() {
+    hearts--;
+    inv = 0.9;
+    shake = 7;
+    flash = 1;
+    beep(150, .18, .05, 'sawtooth');
+    if (hearts <= 0) lose('撞太多次了');
+  }
+
+  function win() {
+    state = 'win';
+    const m = Math.floor(worldX / 8);
+    if (m > best) { best = m; try { localStorage.setItem('lasttrain_best', String(best)); } catch (e) {} }
+    beep(660, .1); setTimeout(() => beep(880, .1), 110); setTimeout(() => beep(1100, .22), 220);
+  }
+  function lose(reason) {
+    state = 'lose';
+    const m = Math.floor(worldX / 8);
+    if (m > best) { best = m; try { localStorage.setItem('lasttrain_best', String(best)); } catch (e) {} }
+    beep(220, .2, .04, 'triangle'); setTimeout(() => beep(140, .35, .04, 'triangle'), 160);
+    state === 'lose' && (player.deadReason = reason);
+  }
+
+  // ---------- 畫圖 ----------
+  function px(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(x | 0, y | 0, w | 0, h | 0); }
+
+  function drawHeart(x, y, col) {
+    px(x + 1, y, 2, 1, col); px(x + 5, y, 2, 1, col);
+    px(x, y + 1, 8, 2, col); px(x + 1, y + 3, 6, 1, col);
+    px(x + 2, y + 4, 4, 1, col); px(x + 3, y + 5, 2, 1, col);
+  }
+
+  function drawSkyline(off, baseY, color, heights, gap) {
+    const total = heights.length * gap;
+    let start = -((off % total) + total) % total;
+    for (let k = -1; k <= Math.ceil(W / total) + 1; k++) {
+      for (let i = 0; i < heights.length; i++) {
+        const bx = start + k * total + i * gap;
+        const bh = heights[i];
+        px(bx, baseY - bh, gap - 4, bh, color);
+        // 窗戶
+        for (let wy = baseY - bh + 4; wy < baseY - 4; wy += 7) {
+          for (let wx = bx + 3; wx < bx + gap - 7; wx += 6) {
+            if ((wx + wy) % 5 !== 0) px(wx, wy, 2, 3, C.p);
+          }
+        }
+      }
+    }
+  }
+
+  function drawPlayer() {
+    const x = player.x, y = player.y;
+    const blink = inv > 0 && ((inv * 12) | 0) % 2 === 0;
+    if (blink) return;
+    const bounce = player.onGround ? Math.sin(runFrame) * 0.6 : 0;
+
+    // 影子
+    px(x + 1, GROUND - 1, 10, 2, C.m);
+
+    // 腿
+    if (player.onGround) {
+      const s = Math.sin(runFrame) > 0 ? 1 : -1;
+      px(x + 3, y - 6, 3, 6, C.d);
+      px(x + 7, y - 6 + s, 3, 6 - s, C.d);
+    } else {
+      px(x + 3, y - 7, 3, 6, C.d);
+      px(x + 7, y - 5, 3, 5, C.d);
+    }
+    // 身體
+    px(x + 2, y - 16 + bounce, 9, 11, C.d);
+    px(x + 3, y - 15 + bounce, 7, 3, C.l);      // 外套反光
+    px(x + 8, y - 13 + bounce, 3, 6, C.m);      // 背包
+    // 頭
+    px(x + 3, y - 21 + bounce, 7, 6, C.d);
+    px(x + 4, y - 20 + bounce, 5, 4, C.m);      // 臉
+    px(x + 8, y - 19 + bounce, 1, 1, C.p);      // 眼睛
+    px(x + 3, y - 22 + bounce, 7, 2, C.d);      // 帽子
+    px(x + 2, y - 22 + bounce, 8, 1, C.d);      // 帽沿
+  }
+
+  function drawObstacle(o) {
+    const x = o.x, base = GROUND;
+    if (o.k === 'cone') {
+      px(x + 4, base - o.h, 4, 2, C.d);
+      for (let i = 0; i < o.h; i++) {
+        const w = 2 + (i * 6 / o.h) | 0;
+        px(x + (o.w - w) / 2, base - i - 1, w, 1, i % 4 === 2 ? C.l : C.d);
+      }
+    } else if (o.k === 'puddle') {
+      px(x + 2, base - 3, o.w - 4, 3, C.m);
+      px(x + 5, base - 4, o.w - 10, 1, C.m);
+      px(x + 4, base - 4, 3, 1, C.l);
+    } else {
+      // 機車
+      px(x + 1, base - 4, 4, 4, C.d);   // 輪
+      px(x + 11, base - 4, 4, 4, C.d);
+      px(x + 4, base - 9, 9, 5, C.m);
+      px(x + 2, base - 13, 8, 4, C.d);
+      px(x + 6, base - 16, 5, 3, C.d);  // 龍頭
+    }
+  }
+
+  function drawCoin(p) {
+    const bob = Math.sin(p.ph) * 1.5;
+    const y = p.y + bob;
+    if (Math.sin(p.ph) < -0.6) { px(p.x, y - 3, 1, 7, C.d); return; }
+    px(p.x - 2, y - 3, 5, 7, C.d);
+    px(p.x - 1, y - 2, 3, 5, C.l);
+    px(p.x, y - 1, 1, 3, C.d);
+  }
+
+  function text(s, x, y, size, col, align) {
+    ctx.fillStyle = col || C.d;
+    ctx.font = 'bold ' + (size || 8) + 'px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(s, x | 0, y | 0);
+  }
+
+  function draw() {
+    if (state === 'title') { drawTitle(); return; }
+    //  shake
+    let sx = 0, sy = 0;
+    if (shake > 0) {
+      sx = (Math.random() - .5) * shake;
+      sy = (Math.random() - .5) * shake;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    px(0, 0, W, H, C.p);
+
+    ctx.translate(sx | 0, sy | 0);
+
+    // 月亮
+    px(126, 16, 12, 12, C.l);
+    px(129, 13, 10, 10, C.p);
+    px(133, 18, 4, 4, C.l);
+
+    // 雲
+    const co = (worldX * 0.06) % 200;
+    const clouds = [[18, 34], [104, 24], [72, 52]];
+    for (const cl of clouds) {
+      let cx = ((cl[0] - co) % 200 + 200) % 200 - 20;
+      px(cx, cl[1] + 2, 18, 4, C.l);
+      px(cx + 3, cl[1], 7, 6, C.l);
+      px(cx + 10, cl[1] + 1, 6, 5, C.l);
+    }
+
+    // 城市
+    drawSkyline(worldX * 0.18, GROUND - 2, C.l, [22, 34, 16, 28, 40, 20, 26, 32, 18, 38, 24, 30], 24);
+    drawSkyline(worldX * 0.38, GROUND, C.m, [12, 20, 8, 16, 24, 10, 14, 22, 9, 18], 18);
+
+    // 地面
+    px(0, GROUND, W, H - GROUND, C.m);
+    px(0, GROUND, W, 2, C.d);
+    const railOff = (worldX * 0.55) % 12;
+    for (let x = -12; x < W + 12; x += 12) {
+      px(x - railOff, GROUND + 5, 6, 2, C.l);
+      px(x - railOff, GROUND + 12, 6, 2, C.l);
+    }
+    px(0, GROUND + 8, W, 2, C.d);
+
+    for (const o of obstacles) drawObstacle(o);
+    for (const p of pickups) drawCoin(p);
+    for (const q of parts) px(q.x, q.y, 2, 2, q.c);
+    drawPlayer();
+
+    // HUD
+    if (state === 'playing') {
+      px(0, 0, W, 14, C.d);
+      for (let i = 0; i < 3; i++) {
+        if (i < hearts) drawHeart(5 + i * 10, 4, C.p);
+        else drawHeart(5 + i * 10, 4, C.m);
+      }
+      // 金幣
+      px(46, 5, 6, 6, C.l); px(47, 6, 4, 4, C.d);
+      text('x' + coins, 55, 3, 8, C.p);
+      // 時間
+      const secs = Math.ceil(timer);
+      text(secs + 's', W - 5, 3, 8, timer <= 10 ? C.l : C.p, 'right');
+
+      // 倒數條
+      px(0, 13, W, 1, C.m);
+      px(0, 13, W * (timer / 60), 1, timer <= 10 ? C.l : C.p);
+    }
+
+    // 開場提示
+    if (state === 'playing' && worldX < 220) {
+      const a = Math.sin(performance.now() / 180) > -0.2;
+      if (a) {
+        px(38, 24, 84, 20, C.d);
+        text('點畫面 跳', 80, 27, 13, C.p, 'center');
+      }
+    }
+
+    if (flash > 0) {
+      ctx.globalAlpha = Math.min(0.7, flash);
+      px(0, 0, W, H, C.p);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    if (state === 'title') drawTitle();
+    if (state === 'win') drawEnd(true);
+    if (state === 'lose') drawEnd(false);
+  }
+
+  function panel(y, h) {
+    px(0, y, W, h, C.d);
+    px(3, y + 3, W - 6, h - 6, C.p);
+  }
+
+  function drawTitle() {
+    px(0, 0, W, H, C.d);
+    // 月亮
+    px(8, 10, 14, 14, C.l); px(11, 7, 12, 12, C.d); px(12, 8, 10, 10, C.l);
+    // 月台夜景
+    for (let i = 0; i < 10; i++) {
+      const bh = [10, 18, 7, 14, 22, 9, 12, 20, 8, 16][i];
+      px(4 + i * 16, 108 - bh, 13, bh, C.m);
+      px(6 + i * 16, 110 - bh, 2, 2, C.l);
+      px(11 + i * 16, 112 - bh, 2, 2, C.l);
+    }
+    px(0, 108, W, 36, C.m);
+    px(0, 108, W, 2, C.l);
+    for (let x = 0; x < W; x += 16) px(x, 118, 8, 2, C.l);
+    text('末班車', 80, 18, 26, C.p, 'center');
+    text('L A S T   T R A I N', 80, 48, 8, C.l, 'center');
+    text('60 秒跑到終點', 80, 64, 12, C.p, 'center');
+
+    px(26, 84, 108, 18, C.d);
+    const blink = Math.sin(performance.now() / 320) > -0.2;
+    if (blink) text('點畫面開始', 80, 87, 12, C.p, 'center');
+    text('TAP  /  SPACE', 80, 124, 8, C.p, 'center');
+    if (best > 0) text('最遠 ' + best + ' m', 80, 134, 7, C.p, 'center');
+  }
+
+  function drawEnd(good) {
+    px(0, 26, W, 94, C.d);
+    px(4, 30, W - 8, 86, C.p);
+    if (good) {
+      text('趕 上 了', 80, 36, 18, C.d, 'center');
+      text('車門正好打開', 80, 57, 11, C.m, 'center');
+    } else {
+      text('車 走 了', 80, 36, 18, C.d, 'center');
+      text(player && player.deadReason ? player.deadReason : '時間不夠', 80, 57, 11, C.m, 'center');
+    }
+    text('距離 ' + Math.floor(worldX / 8) + ' m', 80, 73, 11, C.d, 'center');
+    text('硬幣 ' + coins + ' 枚', 80, 88, 10, C.m, 'center');
+    text('點畫面再玩一次', 80, 102, 10, C.d, 'center');
+  }
+
+  // ---------- 主迴圈 ----------
+  function loop(ts) {
+    if (!last) last = ts;
+    let dt = (ts - last) / 1000;
+    last = ts;
+    if (dt > 0.1) dt = 0.1;
+    acc += dt;
+    const STEP = 1 / 60;
+    while (acc >= STEP) { update(STEP); acc -= STEP; }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // 手機轉向/尺寸變化時保持清晰
+  function fit() {
+    const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+    cv.style.width = (W * s) + 'px';
+    cv.style.height = (H * s) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  requestAnimationFrame(loop);
+  window.__t = { win, lose, state: () => state };
+})();
+</script>
+</body>
+</html>
