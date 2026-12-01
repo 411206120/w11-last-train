@@ -41,6 +41,7 @@
   let jumpHeld = false;
   let last = 0, acc = 0;
   let fade = 0;
+  let RS = 1; // 實際畫面像素 / 160，整數，讓字與像素都清楚
 
   try { best = parseInt(localStorage.getItem('lasttrain_best') || '0', 10) || 0; }
   catch (e) { best = 0; }
@@ -288,29 +289,40 @@
   function drawCoin(p) {
     const bob = Math.sin(p.ph) * 1.5;
     const y = p.y + bob;
-    if (Math.sin(p.ph) < -0.6) { px(p.x, y - 3, 1, 7, C.d); return; }
-    px(p.x - 2, y - 3, 5, 7, C.d);
-    px(p.x - 1, y - 2, 3, 5, C.l);
-    px(p.x, y - 1, 1, 3, C.d);
+    const spin = Math.sin(p.ph);
+    if (spin < -0.78) return;
+    const w = spin > 0.45 ? 5 : 3;
+    px(p.x - (w >> 1), y - 3, w, 7, C.d);
+    if (w > 3) {
+      px(p.x - 1, y - 2, 3, 5, C.l);
+      px(p.x, y - 1, 1, 3, C.d);
+    } else {
+      px(p.x - 1, y - 2, 1, 5, C.l);
+    }
   }
 
   function text(s, x, y, size, col, align) {
     ctx.fillStyle = col || C.d;
-    ctx.font = 'bold ' + (size || 8) + 'px ui-monospace, Menlo, Consolas, monospace';
+    const weight = (size || 8) >= 15 ? 'bold ' : '';
+    ctx.font = weight + (size || 8) + 'px ui-monospace, Menlo, Consolas, monospace';
     ctx.textAlign = align || 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(s, x | 0, y | 0);
   }
 
   function draw() {
-    if (state === 'title') { drawTitle(); return; }
+    if (state === 'title') {
+      ctx.setTransform(RS, 0, 0, RS, 0, 0);
+      drawTitle();
+      return;
+    }
     //  shake
     let sx = 0, sy = 0;
     if (shake > 0) {
       sx = (Math.random() - .5) * shake;
       sy = (Math.random() - .5) * shake;
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.setTransform(RS, 0, 0, RS, 0, 0);
     px(0, 0, W, H, C.p);
 
     ctx.translate(sx | 0, sy | 0);
@@ -380,8 +392,8 @@
     if (state === 'playing' && worldX < 220) {
       const a = Math.sin(performance.now() / 180) > -0.2;
       if (a) {
-        px(38, 24, 84, 20, C.d);
-        text('點畫面 跳', 80, 27, 13, C.p, 'center');
+        px(32, 22, 96, 24, C.d);
+        text('點畫面 跳', 80, 24, 16, C.p, 'center');
       }
     }
 
@@ -391,7 +403,7 @@
       ctx.globalAlpha = 1;
     }
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.setTransform(RS, 0, 0, RS, 0, 0);
 
     if (state === 'title') drawTitle();
     if (state === 'win') drawEnd(true);
@@ -419,12 +431,14 @@
     for (let x = 0; x < W; x += 16) px(x, 118, 8, 2, C.l);
     text('末班車', 80, 18, 26, C.p, 'center');
     text('L A S T   T R A I N', 80, 48, 8, C.l, 'center');
-    text('60 秒跑到終點', 80, 64, 12, C.p, 'center');
+    text('60 秒跑到終點', 80, 58, 16, C.p, 'center');
 
-    px(28, 80, 104, 18, C.p);
-    px(29, 81, 102, 16, C.l);
     const blink = Math.sin(performance.now() / 320) > -0.2;
-    if (blink) text('點畫面開始', 80, 83, 12, C.d, 'center');
+    if (blink) {
+      px(24, 80, 112, 22, C.p);
+      px(25, 81, 110, 20, C.l);
+      text('點畫面開始', 80, 82, 16, C.d, 'center');
+    }
     text('TAP  /  SPACE', 80, 124, 8, C.p, 'center');
     if (best > 0) text('最遠 ' + best + ' m', 80, 134, 7, C.p, 'center');
   }
@@ -433,15 +447,15 @@
     px(0, 26, W, 94, C.d);
     px(4, 30, W - 8, 86, C.p);
     if (good) {
-      text('趕 上 了', 80, 36, 18, C.d, 'center');
-      text('車門正好打開', 80, 57, 11, C.m, 'center');
+      text('趕 上 了', 80, 34, 18, C.d, 'center');
+      text('車門正好打開', 80, 55, 12, C.m, 'center');
     } else {
-      text('車 走 了', 80, 36, 18, C.d, 'center');
-      text(player && player.deadReason ? player.deadReason : '時間不夠', 80, 57, 11, C.m, 'center');
+      text('車 走 了', 80, 34, 18, C.d, 'center');
+      text(player && player.deadReason ? player.deadReason : '時間不夠', 80, 55, 12, C.m, 'center');
     }
-    text('距離 ' + Math.floor(worldX / 8) + ' m', 80, 73, 11, C.d, 'center');
-    text('硬幣 ' + coins + ' 枚', 80, 88, 10, C.m, 'center');
-    text('點畫面再玩一次', 80, 102, 10, C.d, 'center');
+    text('距離 ' + Math.floor(worldX / 8) + ' m', 80, 70, 13, C.d, 'center');
+    text('硬幣 ' + coins + ' 枚', 80, 86, 12, C.m, 'center');
+    text('點畫面再玩一次', 80, 100, 12, C.d, 'center');
   }
 
   // ---------- 主迴圈 ----------
@@ -459,11 +473,21 @@
 
   // 手機轉向/尺寸變化時保持清晰
   function fit() {
-    const s = Math.min(window.innerWidth / W, window.innerHeight / H);
-    cv.style.width = (W * s) + 'px';
-    cv.style.height = (H * s) + 'px';
+    const vw = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
+    const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+    const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
+    let s = Math.floor(Math.min(vw / W, vh / H));
+    if (s < 1) s = 1;
+    const cssW = W * s, cssH = H * s;
+    cv.style.width = cssW + 'px';
+    cv.style.height = cssH + 'px';
+    cv.width = cssW * dpr;
+    cv.height = cssH * dpr;
+    RS = cv.width / W;
+    ctx.imageSmoothingEnabled = false;
   }
   window.addEventListener('resize', fit);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
   fit();
 
   requestAnimationFrame(loop);
