@@ -165,11 +165,16 @@
           parts.push({ x: p.x, y: p.y, vx: (Math.random() - .5) * 2, vy: -Math.random() * 2,
             life: .5, c: C.m });
         }
+        parts.push({ x: p.x, y: p.y - 6, vx: 0, vy: -.55, life: .95, c: C.d, txt: '+2s' });
       }
     }
 
     // 粒子
-    for (const q of parts) { q.x += q.vx; q.y += q.vy; q.vy += .12; q.life -= dt; }
+    for (const q of parts) {
+      q.x += q.vx; q.y += q.vy;
+      if (!q.txt) q.vy += .12;
+      q.life -= dt;
+    }
     parts = parts.filter(q => q.life > 0);
 
     if (inv > 0) inv -= dt;
@@ -341,7 +346,15 @@
 
     for (const o of obstacles) drawObstacle(o);
     for (const p of pickups) drawCoin(p);
-    for (const q of parts) px(q.x, q.y, 2, 2, q.c);
+    for (const q of parts) {
+      if (q.txt) {
+        ctx.globalAlpha = Math.min(1, q.life * 2.5);
+        text(q.txt, q.x, q.y, 8, q.c, 'center');
+        ctx.globalAlpha = 1;
+      } else {
+        px(q.x, q.y, 2, 2, q.c);
+      }
+    }
     drawPlayer();
 
     // HUD
@@ -453,7 +466,6 @@
   fit();
 
   requestAnimationFrame(loop);
-  window.__t = { win, lose, state: () => state };
 })();
 </script>
 </body>
