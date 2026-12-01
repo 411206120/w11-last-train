@@ -421,9 +421,10 @@
     text('L A S T   T R A I N', 80, 48, 8, C.l, 'center');
     text('60 秒跑到終點', 80, 64, 12, C.p, 'center');
 
-    px(26, 84, 108, 18, C.d);
+    px(28, 80, 104, 18, C.p);
+    px(29, 81, 102, 16, C.l);
     const blink = Math.sin(performance.now() / 320) > -0.2;
-    if (blink) text('點畫面開始', 80, 87, 12, C.p, 'center');
+    if (blink) text('點畫面開始', 80, 83, 12, C.d, 'center');
     text('TAP  /  SPACE', 80, 124, 8, C.p, 'center');
     if (best > 0) text('最遠 ' + best + ' m', 80, 134, 7, C.p, 'center');
   }
